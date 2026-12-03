@@ -1,6 +1,6 @@
 {
   "name": "status-bar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A status band above the prompt in Claude Code Desktop: git state, context, rate limits, cost, tokens and prompt-cache warmth.",
   "license": "MIT",
   "types": "./types/index.d.ts",
