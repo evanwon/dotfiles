@@ -7,7 +7,7 @@ import type { Git, Tokens, Usage } from '../types'
 // the prompt, where you are on the left and the gauges on the right.
 //   dotfiles  claude-statusline ✓        ctx ━━──── 24%   5h ━─── 9%  7d ━━━━ 90% · 4h40m   ≈$4.77 · 1.3M in · 18k out · 15m   ● 52m
 // It stays gray until something needs you: a gauge turns amber or red past its
-// threshold (context 50/80%, limits 60/85%), and a limit shows its reset countdown
+// threshold (context 50/80% of the way to auto-compact, limits 60/85%), and a limit shows its reset countdown
 // only then. Groups wrap whole as the window narrows (5h and 7d together, cost and
 // cache together).
 // Clicking a piece's label shows its exact figures on a line above the band, so the
@@ -370,6 +370,17 @@ export const register: Register = (on, options) => {
       )
 
     // --- Context ---
+    // The gauge runs to where the context auto-compacts, which /autocompact can set well
+    // below the window; with auto-compact off it runs to the end of the window.
+    const ctxLimit = u ? (u.autoCompactAt ?? u.ctxWindow) : 0
+    const ctxP =
+      !u || ctxLimit <= 0
+        ? null
+        : u.ctxTokens !== null
+          ? Math.floor((u.ctxTokens / ctxLimit) * 100)
+          : u.ctxPercent === null
+            ? null
+            : Math.floor((u.ctxPercent * u.ctxWindow) / ctxLimit)
     const ctx =
       u &&
       gauge(
@@ -380,13 +391,14 @@ export const register: Register = (on, options) => {
             : `${fmtInt(u.ctxTokens)} of ${fmtInt(u.ctxWindow)} tokens`,
           u.autoCompactAt === null
             ? 'auto-compact off'
-            : `auto-compacts at ${fmtInt(u.autoCompactAt)} (${Math.round((u.autoCompactAt / u.ctxWindow) * 100)}%)`,
+            : `auto-compacts at ${fmtInt(u.autoCompactAt)}` +
+              (ctxP === null ? '' : `, ${ctxP}% of the way there`),
           ...u.slices.map(s => `${s.name} ${fmtTok(s.tokens)}`),
         ].join(' · '),
         'ctx',
-        u.ctxPercent,
+        ctxP,
         40,
-        u.ctxPercent === null ? 0 : level(u.ctxPercent, CTX_LEVELS),
+        ctxP === null ? 0 : level(ctxP, CTX_LEVELS),
       )
 
     // --- Rate limits, kept together ---

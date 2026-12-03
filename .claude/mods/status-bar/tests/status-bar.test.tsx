@@ -105,3 +105,59 @@ test('the band is one calm line, colored only where a limit is close', async ($,
   expect((await term.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
   await term.unmount()
 })
+
+test('the context gauge runs to where the context auto-compacts', async ($, on) => {
+  const clock = mock.clock(on, { now: START })
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: 'C:\\Users\\me\\src\\dotfiles' }))
+  on('session.root', () => ({ value: 'C:\\Users\\me\\src\\dotfiles' }))
+  on('session.repo', () => ({ value: null }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.list', () => ({ value: [] }))
+  on('process.run', () => ran(GIT_STATUS))
+  // 240k of a 1M window is 24% of the window, but 60% of the way to a 400k auto-compact
+  on('session.usage', () => ({
+    value: {
+      startedAt: START - 15 * MINUTE,
+      context: {
+        tokens: 240_000,
+        window: 1_000_000,
+        percent: 24,
+        breakdown: {
+          isAutoCompactEnabled: true,
+          autoCompactThreshold: 400_000,
+          categories: [],
+          totalTokens: 240_000,
+          maxTokens: 413_000,
+          rawMaxTokens: 413_000,
+          autocompactSource: 'auto',
+          percentage: 58,
+          gridRows: [],
+          model: 'Opus 5.5',
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+          apiUsage: null,
+        },
+      },
+      rateLimits: [],
+      cost: { usd: 1 },
+    },
+  }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const pct = await ui.find({ type: 'Text', text: /^ 60%$/ })
+  expect(pct?.text).toBe(' 60%')
+  expect(pct?.props.color).toBe('warning')
+  await ui.press({ key: 'ctx' })
+  expect(
+    (await ui.find({ type: 'Text', text: /^240,000 of 1,000,000 tokens · auto-compacts at 400,000, 60% of the way there$/ }))
+      ?.text,
+  ).toBeDefined()
+  await ui.unmount()
+})

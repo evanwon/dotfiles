@@ -2,10 +2,15 @@
 
 # Claude Code status line (Git Bash on Windows). Two lines:
 #   repo  branch ✓  ·  "session name"  ·  Opus 5.5 ◆high
-#   ctx ▰▱▱▱▱▱▱▱▱▱ 6%/1M │ 5h ▱▱▱▱▱ 2% ↻ 1h24m │ 7d ▰▰▰▰▱ 89% ↻ 5h33m │ ≈$1.02 · 1.3M in · 18k out · 5m │ cache ● 52m
+#   ctx ▰▱▱▱▱▱▱▱▱▱ 6%/400k │ 5h ▱▱▱▱▱ 2% ↻ 1h24m │ 7d ▰▰▰▰▱ 89% ↻ 5h33m │ ≈$1.02 · 1.3M in · 18k out · 5m │ cache ● 52m
 # Forks are slow under Git Bash, so it keeps them few (one jq, one git, one stat, plus a
 # tail/jq per transcript that grew) and the helpers set REPLY instead of being called
 # through $(...).
+# The ctx gauge runs to where the context auto-compacts, not to the end of the window: the
+# payload doesn't say where that is, so it's CLAUDE_CODE_AUTO_COMPACT_WINDOW, else
+# autoCompactWindow in ~/.claude/settings.json (the model's modelSettings entry, which
+# /autocompact writes, then the top-level key), else Claude Code's "auto" default of 400k,
+# capped at the window. Project and managed settings and the --autocompact flag aren't read.
 # Cost is the API-price estimate Claude Code reports; on a subscription it's a measure of
 # session weight, not a bill, so it's never colored as a warning.
 #
@@ -29,7 +34,7 @@ SEP=" ${DIM}│${RST} "
 # One record, unit-separator delimited so empty fields don't shift the rest; newlines and
 # separators inside values are blanked so they can't either.
 US=$'\x1f'
-parsed=$(jq -r '[
+parsed=$(jq -r -n 'input as $p | ([inputs] | .[0] // {}) as $s | $p | [
   (.model.display_name // "Claude"),
   (.effort.level // ""),
   (.fast_mode // false),
@@ -39,6 +44,8 @@ parsed=$(jq -r '[
   (.workspace.repo.name // ""),
   (.context_window.used_percentage // 0 | floor),
   (.context_window.context_window_size // 0),
+  (.context_window.total_input_tokens // 0),
+  ($s.modelSettings[.model.id // "" | sub("[[].*"; "")].autoCompactWindow? // $s.autoCompactWindow? // ""),
   (.rate_limits.five_hour.used_percentage // "" | if . == "" then . else floor end),
   (.rate_limits.five_hour.resets_at // ""),
   (.rate_limits.seven_day.used_percentage // "" | if . == "" then . else floor end),
@@ -49,11 +56,11 @@ parsed=$(jq -r '[
   (.transcript_path // ""),
   (.prompt_cache.warm | if . == null then "" else . end),
   (.prompt_cache.expires_at // "")
-] | map(tostring | gsub("[\r\n\u001f]"; " ")) | join("\u001f")' <<< "$input" 2>/dev/null)
+] | map(tostring | gsub("[\r\n\u001f]"; " ")) | join("\u001f")' - ~/.claude/settings.json <<< "$input" 2>/dev/null)
 parsed=${parsed%$'\r'}
 
 IFS="$US" read -r model effort fast session cur_dir proj_dir repo_name \
-  ctx_pct ctx_size h5_pct h5_reset d7_pct d7_reset \
+  ctx_pct ctx_size ctx_tok compact_set h5_pct h5_reset d7_pct d7_reset \
   cost_cents dur_s session_id transcript cache_warm cache_exp <<< "$parsed"
 
 now=${EPOCHSECONDS:-$(date +%s)}
@@ -61,7 +68,7 @@ cur_dir=${cur_dir//\\//}
 proj_dir=${proj_dir//\\//}
 transcript=${transcript//\\//}
 [ -z "$cur_dir" ] && cur_dir=$PWD
-: "${model:=Claude}" "${ctx_pct:=0}" "${ctx_size:=0}" "${cost_cents:=0}" "${dur_s:=0}"
+: "${model:=Claude}" "${ctx_pct:=0}" "${ctx_size:=0}" "${ctx_tok:=0}" "${cost_cents:=0}" "${dur_s:=0}"
 
 # --- Helpers (result in REPLY) ---
 # Compact duration from seconds: 40s, 12m, 1h24m, 3d4h
@@ -72,6 +79,18 @@ fmt_dur() {
   elif [ "$s" -lt 86400 ]; then printf -v REPLY '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
   else                          printf -v REPLY '%dd%dh' $((s / 86400)) $((s % 86400 / 3600))
   fi
+}
+
+# Token count from an auto-compact setting: 400000, 400k, 1M, or 100-1000 read as
+# thousands. Empty for anything else (such as "auto").
+to_tokens() {
+  local v=${1,,}
+  REPLY=""
+  case $v in
+    *k) v=${v%k}; [[ $v =~ ^[0-9]+$ ]] && REPLY=$((v * 1000)) ;;
+    *m) v=${v%m}; [[ $v =~ ^[0-9]+$ ]] && REPLY=$((v * 1000000)) ;;
+    *)  [[ $v =~ ^[0-9]+$ ]] && if [ "$v" -ge 100 ] && [ "$v" -le 1000 ]; then REPLY=$((v * 1000)); else REPLY=$v; fi ;;
+  esac
 }
 
 # Color for percentage $1 with yellow/red thresholds $2/$3
@@ -200,9 +219,17 @@ line1+="  ${DIM}·${RST}  ${BOLD}${model}${RST}"
 [ "$fast" = "true" ] && line1+=" ${YELLOW}⚡fast${RST}"
 
 # --- Line 2: gauges ---
-if   [ "$ctx_size" -ge 1000000 ]; then size_lbl="${DIM}/$((ctx_size / 1000000))M${RST}"
-elif [ "$ctx_size" -gt 0 ];       then size_lbl="${DIM}/$((ctx_size / 1000))k${RST}"
-else size_lbl=""
+if [ "$ctx_size" -gt 0 ]; then
+  to_tokens "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-$compact_set}"
+  limit=${REPLY:-0}
+  [ "$limit" -gt 0 ] || limit=400000
+  [ "$limit" -gt "$ctx_size" ] && limit=$ctx_size
+  ctx_pct=$((ctx_tok * 100 / limit))
+  if [ "$limit" -ge 1000000 ] && [ $((limit % 1000000)) -eq 0 ]; then size_lbl="${DIM}/$((limit / 1000000))M${RST}"
+  else size_lbl="${DIM}/$((limit / 1000))k${RST}"
+  fi
+else
+  size_lbl=""
 fi
 pct_color "$ctx_pct" 50 80; c=$REPLY
 bar "$ctx_pct" 10
