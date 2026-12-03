@@ -3,6 +3,8 @@
 # tree, exported to a temp folder, not the working tree:
 #   - each mod under .claude/mods: claude plugin validate, claude plugin test, and tsc against this Claude Code
 #     version's types (skipped, with a notice, when they can't be found; see find_types);
+#   - each mod changed since origin/main (its tests aside) has a new version, since `claude plugin update` installs
+#     only a version it doesn't have;
 #   - bash -n on the status line script;
 #   - .claude-plugin/marketplace.json parses and each plugin's source folder exists.
 # Deletions pass through. Needs claude, jq and node (npx) on PATH.
@@ -46,6 +48,7 @@ check() {   # runs in a folder holding the tree to check
     mod=${mod%/}; name=${mod##*/}
     run "$name: claude plugin validate" claude plugin validate "$mod"
     run "$name: claude plugin test" claude plugin test "$mod"
+    run "$name: version bumped if changed" bumped "$mod"
     if [ -n "$types" ]; then
       # The options the types file's header gives; relative paths, so tsc on Windows reads them too.
       jq -n --arg mod "$mod" '{
@@ -61,6 +64,18 @@ check() {   # runs in a folder holding the tree to check
   run ".claude-plugin/marketplace.json: parses, sources exist" marketplace
 
   [ -z "$failed" ]
+}
+
+# Fails when the mod differs from origin/main's (its tests aside) but its version doesn't. A mod origin/main lacks passes.
+bumped() {
+  local mod=$1 base=origin/main manifest=$1/.claude-plugin/plugin.json old new
+  git -C "$TOP" cat-file -e "$base:$manifest" 2>/dev/null || return 0
+  git -C "$TOP" diff --quiet "$base" "$sha" -- "$mod" ":(exclude)$mod/tests" && return 0
+  old=$(git -C "$TOP" show "$base:$manifest" | jq -r .version | tr -d '\r')
+  new=$(jq -r .version "$manifest" | tr -d '\r')
+  [ "$old" != "$new" ] && return 0
+  echo "$mod changed since $base but its version is still $new; bump it in $manifest, or claude plugin update won't install the change" >&2
+  return 1
 }
 
 marketplace() {
