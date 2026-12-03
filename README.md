@@ -4,7 +4,7 @@ These are my personal dotfiles and other configs I like. Maybe you'll like them 
 
 ## Claude Code status line and status bar
 
-Both show the same things at a glance: the repo and branch you're in, how much of the context window you've used, how close you are to your rate limits, what the session has cost so far, and whether the prompt cache is still warm. One is for the terminal, the other for the desktop app.
+Both show the same things at a glance: the repo and branch you're in, how close the context is to auto-compacting, how close you are to your rate limits, what the session has cost so far, and whether the prompt cache is still warm. One is for the terminal, the other for the desktop app.
 
 ### Terminal: `.claude/statusline-command.sh`
 
@@ -18,9 +18,11 @@ A two-line status line. Requires bash 5, git, jq and GNU coreutils (Linux, or Gi
 }
 ```
 
+The context gauge runs to the point where Claude Code auto-compacts, such as `/400k`, rather than to the end of the window. Claude Code doesn't pass that point to the script, so it reads `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then `autoCompactWindow` in `~/.claude/settings.json` (which `/autocompact` sets), and otherwise assumes the `auto` default of 400k. The desktop status bar gets the exact point from Claude Code.
+
 ### Desktop: `.claude/mods/status-bar`
 
-One line above the prompt in Claude Code Desktop. It stays gray until something needs your attention: context past 50%, or a rate limit past 60%. Click any label to see the exact numbers.
+One line above the prompt in Claude Code Desktop. It stays gray until something needs your attention: context halfway to auto-compacting, or a rate limit past 60%. Click any label to see the exact numbers.
 
 The band needs the session's Claude Code process. When memory runs low, the desktop app shuts down sessions that have sat idle for half an hour or so, and after the app relaunches (it updates itself while you're away), a session's process doesn't start until you send it a message. Either way the band is gone until your next message starts the process again.
 
